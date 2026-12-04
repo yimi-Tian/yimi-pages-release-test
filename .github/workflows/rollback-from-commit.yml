@@ -1,0 +1,49 @@
+# 合成測試：以「固定的提交 SHA」做首次回滾（對應正式站的 ff8ab76）。不需要切換 Pages Source、不需要推送、不依賴 main 的內容或舊建置紀錄（舊建置 30 天後不能重新執行）。
+# 單人維運控制：手動觸發、僅 main、最小權限；來源提交必須列在 main 上 control/rollback-sources.csv 且樹雜湊相符；使用與 GitHub 內建建置相同的 jekyll-build-pages，並套用來源提交自己的 _config.yml 排除設定。
+name: Roll back to a fixed source commit (synthetic test)
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha: { description: '回滾來源提交的完整 40 碼 SHA（須列於 control/rollback-sources.csv）', required: true }
+concurrency:
+  group: rollback-pages
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ctl, persist-credentials: false }
+      - name: 檢查來源提交（核准表＋樹雜湊）
+        env: { SRC: '${{ inputs.source_sha }}' }
+        run: |
+          set -e
+          case "$SRC" in (*[!0-9a-f]*|"") echo "::error::SHA 格式不正確"; exit 1;; esac
+          [ ${#SRC} -eq 40 ] || { echo "::error::必須是完整 40 碼 SHA"; exit 1; }
+          ROW=$(awk -F, -v s="$SRC" 'NR>1 && $2==s && $6=="approved"{print $3}' ctl/control/rollback-sources.csv)
+          [ -n "$ROW" ] || { echo "::error::來源提交不在核准的回滾來源清單中"; exit 1; }
+          echo "ROW_TREE=$ROW" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.source_sha }}', path: src, persist-credentials: false }
+      - name: 核對樹雜湊（來源內容與核准一致）
+        run: |
+          set -e
+          cd src; [ "$(git rev-parse HEAD)" = "${{ inputs.source_sha }}" ] || { echo "::error::checkout 的 SHA 不符"; exit 1; }
+          T=$(git rev-parse 'HEAD^{tree}'); [ "$T" = "$ROW_TREE" ] || { echo "::error::樹雜湊不符：$T ≠ $ROW_TREE"; exit 1; }
+          echo "來源 ${{ inputs.source_sha }} 樹 $T 核對通過" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/jekyll-build-pages@v1
+        with: { source: ./src, destination: ./_site }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: ./_site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.deployment.outputs.page_url }}' }
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

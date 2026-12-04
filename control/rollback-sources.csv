@@ -1,0 +1,3 @@
+label,commit_sha,tree_sha,approved_by,approved_date,status
+synthetic-A-fixed,66d432dd7080b9a85c5ec1ffa77722a686395e8d,b8ad1ce9d24e819d7c7abaada70d2821503c67f6,SYNTHETIC-TEST,2026-12-04,approved
+synthetic-exclude-test,df7c09b832153c2ee980f5ffd1963f8241c18d8a,9db7fd3b900ab52080104801cb606e55dc501ddd,SYNTHETIC-TEST,2026-12-04,approved
