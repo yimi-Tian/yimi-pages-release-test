@@ -1,0 +1,5 @@
+# 合成測試：Jekyll 發布範圍隔離（只排除內部工具／控制檔；模擬正式庫加入 workflow／control 後必須做的設定）
+exclude:
+  - control
+  - release
+  - release-assets
