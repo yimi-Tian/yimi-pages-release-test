@@ -1,0 +1,39 @@
+# 合成測試用發布工作流（yimi-pages-release-test）。正式版草稿見 release/workflow-draft/pages-deploy-verified-release.yml.txt
+# 單人維運控制：①只能手動觸發 ②只接受 main 上的 control/approved-releases.csv 已核准的 tag＋雜湊 ③驗證失敗不上傳、不部署
+name: Publish verified release (synthetic test)
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag: { description: '已核准的 Release 標籤', required: true }
+      expected_sha256: { description: '簽核表上的 ZIP SHA-256（人工輸入）', required: true }
+concurrency: { group: pages, cancel-in-progress: false }
+permissions: {}
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'          # 只允許從 main 觸發（control/ 與工具程式碼來自 main 的已審視提交）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: 下載 Release 附件
+        env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ inputs.release_tag }}' }   # 輸入一律經環境變數傳入，不直接內插進指令（防指令注入）
+        run: gh release download "$TAG" --pattern '*.zip' --dir "$RUNNER_TEMP/dl" --repo "$GITHUB_REPOSITORY"
+      - name: 獨立驗證（核准紀錄＋雜湊＋Manifest＋路徑安全＋閘門）
+        env: { TAG: '${{ inputs.release_tag }}', EXPECTED: '${{ inputs.expected_sha256 }}' }
+        run: |
+          python release/verify_release.py --zip "$(ls $RUNNER_TEMP/dl/*.zip | head -1)" --tag "$TAG" \
+            --sha256 "$EXPECTED" --control-dir control --out "$RUNNER_TEMP/site" --gate release/test_gate.py --require-entry platform.html=v1/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: '${{ runner.temp }}/site' }
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.deployment.outputs.page_url }}' }
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
