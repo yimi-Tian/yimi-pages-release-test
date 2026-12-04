@@ -1,0 +1,38 @@
+# 約 242 MB 合成包：在 runner 內產生、封裝、驗證並部署，記錄各階段耗時。
+# 限制：①Release 附件上傳 242 MB 在本 session 不可行（Release 403、git 單檔 100MB 上限）→「上傳」階段 BLOCKED；②核准紀錄由本工作流在執行時產生，僅用來量測大小與耗時，不是可信任來源測試。
+name: Big synthetic package (~242 MB)
+on: workflow_dispatch
+permissions: {}
+jobs:
+  build-verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: 產生、封裝、驗證並計時
+        run: |
+          set -e
+          t(){ date +%s; }
+          A=$(t); python release/make_synthetic.py site --label B --out "$RUNNER_TEMP/big" --big-mb 242; B=$(t)
+          python release/pack_release.py pack --candidate "$RUNNER_TEMP/big" --out "$RUNNER_TEMP/synthetic-big-run.zip"; C=$(t)
+          echo "id" > /dev/null
+          printf 'kind,key,basis,source_ref,status\nactivity,TEST-001,,,approved\nactivity,TEST-002,,,approved\nactivity,TEST-003,,,approved\n' > "$RUNNER_TEMP/approvals.csv"
+          python release/make_synthetic.py control --zip "$RUNNER_TEMP/synthetic-big-run.zip" --tag big-run --approvals "$RUNNER_TEMP/approvals.csv" --out "$RUNNER_TEMP/ctl"
+          H=$(sha256sum "$RUNNER_TEMP/synthetic-big-run.zip" | cut -d' ' -f1)
+          python release/verify_release.py --zip "$RUNNER_TEMP/synthetic-big-run.zip" --tag big-run --sha256 "$H" --control-dir "$RUNNER_TEMP/ctl" --out "$RUNNER_TEMP/site" --gate release/test_gate.py --require-entry platform.html=v1/index.html; D=$(t)
+          { echo "### 242 MB 合成包耗時"; echo "- 產生站台 $((B-A)) 秒"; echo "- 封裝 $((C-B)) 秒"; echo "- 驗證（含解壓與閘門）$((D-C)) 秒"; echo "- ZIP 大小 $(stat -c %s "$RUNNER_TEMP/synthetic-big-run.zip") bytes；解壓後 $(du -sb "$RUNNER_TEMP/site" | cut -f1) bytes"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: '${{ runner.temp }}/site' }
+  deploy:
+    needs: build-verify
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.deployment.outputs.page_url }}' }
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
