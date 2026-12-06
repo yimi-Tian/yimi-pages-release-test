@@ -1,0 +1,114 @@
+# 【合成庫專用，只建置、不上傳、不部署】對正式公開庫 yimi-Tian/yimi-story 的固定提交 ff8ab76 做「真正的 Jekyll 建置」，並與 SCHOOL.4 的 74 檔基準比對。
+# 只對正式庫做「唯讀 checkout」（公開庫、contents: read、不寫入）；不把任何來源複製進合成庫；本工作流沒有 upload-pages-artifact 與 deploy。
+# 此工作流證明的是「ff8ab76 以今日的 jekyll-build-pages 建置後，74 個基準檔相符」；不等於整站等價，也不等於當年 GitHub 內建建置的產物。
+name: Verify real Jekyll build of ff8ab76 (synthetic repo, build only)
+on: workflow_dispatch
+concurrency:
+  group: yimi-pages-jekyll-verify
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: ctl, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { repository: yimi-Tian/yimi-story, ref: ff8ab769899f5658a27ff6935e32cb6be83377ff, path: src, persist-credentials: false }
+      - name: 核對來源（提交與樹雜湊）
+        run: |
+          set -e
+          cd src
+          [ "$(git rev-parse HEAD)" = "ff8ab769899f5658a27ff6935e32cb6be83377ff" ] || { echo "::error::提交不符"; exit 1; }
+          [ "$(git rev-parse 'HEAD^{tree}')" = "3e03791378e35914c4d8fa4d7c9c911ba78bfe06" ] || { echo "::error::樹雜湊不符"; exit 1; }
+          echo "來源 ff8ab76 樹 3e03791… 核對通過" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with: { source: ./src, destination: ./_site }
+      - name: 回滾建置產物最低安全檢查（失敗則不上傳、不部署）
+        run: |
+          set -e
+          python3 - <<'PY'
+          import os,sys,fnmatch
+          site,src='_site','src'
+          fail=[]; info=[]
+          def files(root):
+              out={}
+              for d,ds,fs in os.walk(root):
+                  ds[:]=[x for x in ds if not (root==src and x=='.git')]
+                  for f in fs:
+                      p=os.path.join(d,f); out[os.path.relpath(p,root).replace(os.sep,'/')]=p
+              return out
+          S=files(site); R=files(src)
+          if not S: fail.append('建置產物是空的')
+          # 1 首頁與永久入口
+          if 'index.html' not in S: fail.append('缺少 index.html（首頁）')
+          if 'index.html' not in R: fail.append('來源提交沒有 index.html')
+          if 'platform.html' in R and 'platform.html' not in S: fail.append('來源提交有 platform.html，但建置產物缺少永久入口')
+          if 'platform.html' not in R: info.append('來源提交沒有 platform.html；不要求永久入口')
+          # 2 禁止公開的目錄與敏感檔案（比對建置產物，不看來源）
+          BAD_DIRS={'control','release','release-assets','admin','supabase','tests','tools','schemas','src','config','node_modules'}
+          BAD_PAT=['.env','.env.*','*.pem','*.key','*.sql','*.bak','*.bundle','*.zip','*.log','*private-notes*','*instructor-authorization*','*backup*']
+          for rel in S:
+              parts=rel.split('/')
+              if parts[0].startswith('.git') or any(x=='.github' for x in parts): fail.append('出現 .git／.github：'+rel)
+              elif parts[0] in BAD_DIRS: fail.append('出現禁止公開目錄：'+rel)
+              elif any(fnmatch.fnmatch(parts[-1].lower(),pt) for pt in BAD_PAT): fail.append('出現敏感檔案：'+rel)
+          # 3 重要檔案必須與來源提交逐位元組相同（來源樹雜湊已在前一步與核准帳核對；不套用新候選版的內容要求）
+          KEY=['index.html','platform.html','script.js','styles.css','activities.csv','activities-data.js','content-data.js']
+          KEY+=sorted(r for r in R if (r.startswith('data/') and (r.endswith('.json') or r.endswith('-data.js'))))
+          KEY=[k for k in KEY if k in R]
+          for k in KEY:
+              if k not in S: fail.append('重要檔案缺少：'+k)
+              elif open(S[k],'rb').read()!=open(R[k],'rb').read(): fail.append('重要檔案與來源提交不同：'+k)
+          extra=sorted(k for k in S if k not in R)
+          if extra: info.append('建置產物中有 %d 個來源提交沒有的檔案（不視為失敗，僅記錄數量）'%len(extra))
+          msg='產物檢查：產物 %d 檔；重要檔案逐位元組核對 %d 個；失敗 %d 項'%(len(S),len(KEY),len(fail))
+          print(msg)
+          for i in info: print('資訊：',i)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f: f.write(msg+'\n')
+          if fail:
+              for x in fail[:50]: print('::error::'+x)
+              sys.exit(1)
+          PY
+      - name: 與 SCHOOL.4 的 74 檔基準逐檔比對（SHA-256；基準須恰 74 筆有效資料）
+        run: |
+          set -e
+          python3 - ctl/control/ff8ab76-baseline-74.sha256 <<'PY'
+          import hashlib,os,re,sys
+          EXPECT=74
+          bad=[]; seen={}; n=0
+          root=os.path.realpath('_site')
+          pat=re.compile(r'^([0-9a-f]{64})  (.+)$')
+          raw=open(sys.argv[1],'rb').read()
+          if not raw: bad.append('基準清冊是空的')
+          try: text=raw.decode('utf-8')
+          except UnicodeDecodeError: text=''; bad.append('基準清冊不是有效的 UTF-8')
+          if '\r' in text: bad.append('基準清冊含 CR 字元（只接受 LF 換行）')
+          lines=text.split('\n')
+          if lines and lines[-1]=='': lines.pop()
+          for no,l in enumerate(lines,1):
+              m=pat.match(l)
+              if not m: bad.append('第 %d 列格式錯誤（須為 64 碼小寫十六進位＋兩個空白＋路徑；不允許空白列）'%no); continue
+              h,p=m.group(1),m.group(2)
+              parts=p.split('/')
+              if p.startswith('/') or '\\' in p or '\x00' in p or any(x in ('','.','..') for x in parts):
+                  bad.append('第 %d 列路徑不合法（絕對路徑、反斜線、空段或 . / ..）'%no); continue
+              q=os.path.realpath(os.path.join('_site',p))
+              if not q.startswith(root+os.sep):
+                  bad.append('第 %d 列路徑越出建置產物目錄'%no); continue
+              if p in seen: bad.append('第 %d 列路徑與第 %d 列重複'%(no,seen[p])); continue
+              seen[p]=no; n+=1
+              if not os.path.isfile(q): bad.append('缺少：'+p)
+              elif hashlib.sha256(open(q,'rb').read()).hexdigest()!=h: bad.append('不符：'+p)
+          if len(lines)!=EXPECT: bad.append('基準清冊應恰有 %d 筆資料，實際 %d 列'%(EXPECT,len(lines)))
+          if n!=EXPECT: bad.append('有效且不重複的路徑應為 %d 筆，實際 %d 筆'%(EXPECT,n))
+          total=sum(len(fs) for _,_,fs in os.walk('_site'))
+          msg='基準比對：有效資料 %d 筆（須為 %d）、失敗 %d 項；建置產物共 %d 檔（等效模擬預期 824，僅供參考）'%(n,EXPECT,len(bad),total)
+          print(msg); open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8').write(msg+'\n')
+          if bad:
+              for b in bad[:50]: print('::error::'+b)
+              sys.exit(1)
+          PY
